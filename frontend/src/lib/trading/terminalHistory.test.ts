@@ -39,7 +39,9 @@ type TerminalState = {
   ltpPollTimer: ReturnType<typeof setInterval> | null
   loadingOlder: unknown
   noMoreHistory: boolean
-  rest: { getBars: () => Promise<Bar[]> }
+  rest: {
+    getBars: (request?: { interval?: string; from?: number; to?: number }) => Promise<Bar[]>
+  }
   data: {
     refresh(): Promise<readonly Bar[]>
     loadMore(): Promise<readonly Bar[]>
@@ -417,6 +419,87 @@ describe('workspace replay terminal ownership', () => {
     expect(getBars).not.toHaveBeenCalled()
     expect(prepared.member.options.subBars).toBeUndefined()
     terminal.restoreReplayMember(1)
+  })
+
+  it('reads finer bars forward from an old replay start, not back from today', async () => {
+    const DAY = 86400
+    const now = Date.UTC(2026, 5, 1, 6, 0) / 1000
+    vi.setSystemTime(now * 1000)
+    const { terminal, state } = mount()
+    state.interval = '5m'
+    const start = now - 400 * DAY
+    state.rawBars = Array.from({ length: 6 }, (_, i) => bar(start - 600 + i * 300, 100 + i))
+    state.setPriceData()
+    const getBars = vi.fn(async () => [] as Bar[])
+    state.rest = { getBars }
+    await terminal.prepareReplayMember({
+      id: 'p0',
+      sessionId: 1,
+      signal: new AbortController().signal,
+      startTime: start,
+    })
+    // A 5 minute chart reads 1 minute bars for its 30 day lookback, here from the start candle.
+    expect(getBars).toHaveBeenCalledOnce()
+    expect(getBars.mock.lastCall?.[0]).toMatchObject({
+      interval: '1m',
+      from: start,
+      to: start + 30 * DAY,
+    })
+    terminal.restoreReplayMember(1)
+  })
+
+  it('reuses finer bars that reach now only until the next finer bar closes', async () => {
+    const DAY = 86400
+    const now = Date.UTC(2026, 5, 1, 6, 0) / 1000
+    vi.setSystemTime(now * 1000)
+    const { terminal, state } = mount()
+    state.interval = '5m'
+    const start = now - DAY
+    state.rawBars = Array.from({ length: 6 }, (_, i) => bar(start - 600 + i * 300, 100 + i))
+    state.setPriceData()
+    const getBars = vi.fn(async () => [bar(start, 100), bar(start + 60, 101)])
+    state.rest = { getBars }
+    const prepare = async (sessionId: number) => {
+      await terminal.prepareReplayMember({
+        id: 'p0',
+        sessionId,
+        signal: new AbortController().signal,
+        startTime: start,
+      })
+      terminal.restoreReplayMember(sessionId)
+    }
+    await prepare(1)
+    await prepare(2)
+    expect(getBars).toHaveBeenCalledOnce()
+    expect(getBars.mock.lastCall?.[0]).toMatchObject({ from: start, to: now })
+    vi.setSystemTime((now + 300) * 1000)
+    await prepare(3)
+    expect(getBars).toHaveBeenCalledTimes(2)
+    expect(getBars.mock.lastCall?.[0]).toMatchObject({ from: start, to: now + 300 })
+  })
+
+  it('commits a typed start on the last bar complete by then, as a click does', () => {
+    const { terminal } = mount()
+    const onPick = vi.fn()
+    expect(terminal.chooseReplayStart({ kind: 'time', time: 200 })).toBe('not-picking')
+    terminal.beginWorkspaceReplayPick(onPick, vi.fn())
+    expect(terminal.chooseReplayStart({ kind: 'time', time: 100 })).toBe('before-history')
+    expect(terminal.chooseReplayStart({ kind: 'time', time: 300 })).toBe('after-history')
+    expect(onPick).not.toHaveBeenCalled()
+    // The 1 minute bars open at 60 to 240, so by 200 the bar opened at 120 is the last complete.
+    expect(terminal.chooseReplayStart({ kind: 'time', time: 200 })).toBe('picked')
+    expect(onPick).toHaveBeenCalledWith(180)
+    expect(terminal.chooseReplayStart({ kind: 'time', time: 200 })).toBe('not-picking')
+  })
+
+  it('commits a random start that leaves a bar to play', () => {
+    const { terminal } = mount()
+    const onPick = vi.fn()
+    vi.spyOn(Math, 'random').mockReturnValue(0.999999)
+    terminal.beginWorkspaceReplayPick(onPick, vi.fn())
+    expect(terminal.chooseReplayStart({ kind: 'random' })).toBe('picked')
+    // Four bars leave the third as the latest start: its close at 240 opens the last bar.
+    expect(onPick).toHaveBeenCalledWith(240)
   })
 
   it('invalidates the workspace before changing a terminal source', () => {

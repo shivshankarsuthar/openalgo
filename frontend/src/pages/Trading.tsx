@@ -147,6 +147,7 @@ import {
 } from '@/lib/trading/gridSizes'
 import { idForScript } from '@/lib/trading/openscriptFiles'
 import type { PreparedChartGrid } from '@/lib/trading/preparedGrid'
+import { chooseReplayStart, type ReplayStartChoice } from '@/lib/trading/replayStart'
 import type {
   AlertFire,
   AlertsView,
@@ -458,6 +459,7 @@ function TradingWorkspace({ account }: { account: string | null }) {
   })
   const replaySnapshotRef = useRef(replaySnapshot)
   const [replayError, setReplayError] = useState<string | null>(null)
+  const [replayNotice, setReplayNotice] = useState<string | null>(null)
   const [confirmReplayExit, setConfirmReplayExit] = useState(false)
   /**
    * The start bar under the pointer while one is chosen, for the replay bar's
@@ -548,6 +550,31 @@ function TradingWorkspace({ account }: { account: string | null }) {
       }
     },
     [replayPaneIds, requestReplayExit, updateReplayMembers]
+  )
+  /** A replay start typed or drawn at random, loading older history first when it needs it. */
+  const chooseWorkspaceReplayStart = useCallback(
+    async (choice: ReplayStartChoice, label: string) => {
+      const coordinator = replayCoordinator.current
+      const ownerId = replaySnapshotRef.current.ownerId
+      const pane = ownerId ? terminalsRef.current[ownerId] : null
+      if (!coordinator || !ownerId || !pane) return
+      setReplayError(null)
+      const message = await chooseReplayStart(
+        {
+          phase: () => coordinator.state().phase,
+          ownerId: () => coordinator.state().ownerId,
+          chooseStart: (next) => coordinator.chooseStart(next),
+          stop: stopWorkspaceReplay,
+          start: startWorkspaceReplay,
+        },
+        { id: ownerId, label, pane },
+        choice,
+        (loading) =>
+          setReplayNotice(loading ? `Loading older history on ${label} for the replay start` : null)
+      )
+      if (message) setReplayError(message)
+    },
+    [startWorkspaceReplay, stopWorkspaceReplay]
   )
 
   const noteTerminal = useCallback(
@@ -2060,6 +2087,13 @@ function TradingWorkspace({ account }: { account: string | null }) {
                           ? terminalsRef.current[replaySnapshot.ownerId]?.currentInterval()
                           : undefined
                       }
+                      notice={replayNotice}
+                      onChooseStart={(choice) => {
+                        const owner = replaySnapshot.ownerId
+                        if (owner)
+                          void chooseWorkspaceReplayStart(choice, paneSymbols[owner] ?? owner)
+                      }}
+                      onRestart={() => replayCoordinator.current?.restart()}
                     />
                   </div>
                   <ChartBottomBar

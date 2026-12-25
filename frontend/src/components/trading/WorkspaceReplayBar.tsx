@@ -5,8 +5,10 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { ChromeIcon } from '@/lib/trading/glyphs'
 import { formatBarStamp } from '@/lib/trading/replayClock'
+import type { ReplayStartChoice } from '@/lib/trading/replayStart'
 import type { WorkspaceReplaySnapshot } from '@/lib/trading/workspaceReplay'
 import { cn } from '@/lib/utils'
+import { ReplayStartForm } from './ReplayStartForm'
 import { FRAMED_SELECT, SelectFrame } from './shell/SelectFrame'
 
 /** The start bar under the pointer while one is chosen, read without a page render. */
@@ -57,6 +59,12 @@ interface Props {
   pick?: ReplayPickSource
   /** The owner chart's interval, which decides whether the clock shows a time of day. */
   interval?: string
+  /** Something under way between replays, such as older history loading for a typed start. */
+  notice?: string | null
+  /** A start chosen without the pointer: a typed time, or random. */
+  onChooseStart?(choice: ReplayStartChoice): void
+  /** Back to where the replay opened, to play it again. */
+  onRestart?(): void
 }
 
 export function WorkspaceReplayBar({
@@ -75,6 +83,9 @@ export function WorkspaceReplayBar({
   onConfirmExit,
   pick = NO_PICK,
   interval = '',
+  notice = null,
+  onChooseStart,
+  onRestart,
 }: Props) {
   const [fullscreen, setFullscreen] = useState<Element | null>(null)
   useEffect(() => {
@@ -107,8 +118,10 @@ export function WorkspaceReplayBar({
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [choosing])
-  if (phase === 'idle' && !error) return null
+  if (phase === 'idle' && !error && !notice) return null
   const focused = state?.members.find((member) => member.id === state.focusedId)?.state
+  // The last observation of the loaded history: Play has nothing left to play.
+  const atEnd = state !== null && state.total > 0 && state.index >= state.total - 1
   const clock = formatBarStamp(focused?.bar?.time ?? null, interval)
   const picked = phase === 'picking' ? formatBarStamp(pickedTime, interval) : ''
   const played =
@@ -128,6 +141,9 @@ export function WorkspaceReplayBar({
         <p role="alert" className={cn('text-xs text-loss', choosing ? 'pt-1' : 'px-2 pt-1')}>
           {error}
         </p>
+      )}
+      {notice && phase === 'idle' && (
+        <output className="px-2 py-1 text-xs text-foreground">{notice}</output>
       )}
       {phase !== 'idle' && (
         <div className="flex min-h-7 flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs leading-4">
@@ -161,6 +177,9 @@ export function WorkspaceReplayBar({
               Start: {picked}
             </span>
           )}
+          {phase === 'picking' && onChooseStart && (
+            <ReplayStartForm interval={interval} onChoose={onChooseStart} />
+          )}
           {phase === 'active' && state && (
             <>
               <span className="flex items-center gap-1">
@@ -180,7 +199,7 @@ export function WorkspaceReplayBar({
                   type="button"
                   size="sm"
                   className="px-2"
-                  disabled={state.total === 0}
+                  disabled={state.total === 0 || (atEnd && !state.playing)}
                   onClick={() => (state.playing ? onPause() : onPlay())}
                 >
                   <ChromeIcon id={state.playing ? 'pause' : 'play'} size={16} />
@@ -241,6 +260,14 @@ export function WorkspaceReplayBar({
                 >
                   {clock}
                 </span>
+              )}
+              {atEnd && (
+                <output className="whitespace-nowrap text-text-2">End of loaded history</output>
+              )}
+              {atEnd && onRestart && (
+                <Button type="button" variant="outline" size="sm" onClick={onRestart}>
+                  Replay again
+                </Button>
               )}
               <SelectFrame className="w-[68px] shrink-0">
                 <select

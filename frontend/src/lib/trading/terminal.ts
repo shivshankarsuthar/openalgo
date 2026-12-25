@@ -47,6 +47,7 @@ import {
   IndicatorInputError,
   type IPrimitive,
   indicatorDefaults,
+  isIntradayInterval,
   isKnownInterval,
   type LtpEvent,
   type MarketDepth,
@@ -125,6 +126,18 @@ import {
   priceAxisShortcuts,
 } from './priceAxis'
 import { parseRangeChoice, type RangeChoice, serializeRangeChoice } from './rangeChoice'
+import {
+  finerBarsCover,
+  finerBarWindow,
+  periodSeconds,
+  replayStartBarTime,
+} from './replayFinerBars'
+import {
+  type ReplayStartChoice,
+  type ReplayStartOutcome,
+  randomReplayStartIndex,
+  replayStartIndexAt,
+} from './replayStart'
 import { replayTiming } from './replayTiming'
 import {
   applySessionHours,
@@ -1327,9 +1340,15 @@ export class TradingTerminal {
   /** One veil per pane: the future has to be hidden on all of them. */
   private replayShades: ReplayShade[] = []
   private replayMark: TextWatermark | null = null
-  /** Base-interval bars under the displayed ones, for intra-bar replay. */
-  private replaySub: { interval: string; symbol: string; exchange: string; bars: Bar[] } | null =
-    null
+  /** Base-interval bars under the displayed ones, for intra-bar replay, and the span they cover. */
+  private replaySub: {
+    interval: string
+    symbol: string
+    exchange: string
+    from: number
+    to: number
+    bars: Bar[]
+  } | null = null
   private replayLoadTicket = 0
   private replayHistoryAbort: AbortController | null = null
   /** The price axis's autoscale state before replay forced it on. */
@@ -5961,10 +5980,13 @@ export class TradingTerminal {
     id,
     sessionId,
     signal,
+    startTime,
   }: {
     id: string
     sessionId: number
     signal: AbortSignal
+    /** Where the replay opens; without it, finer bars are fetched for the latest lookback. */
+    startTime?: number
   }): Promise<PreparedReplayMember> {
     const chart = this.chart
     const price = this.price
@@ -6022,7 +6044,9 @@ export class TradingTerminal {
     try {
       const transformed = Boolean(CHART_TYPES[ctype]?.transform)
       const finer = transformed ? undefined : TradingTerminal.REPLAY_SUB[interval]
-      let sub = finer ? await this.loadReplaySubBars() : null
+      const firstForming =
+        startTime === undefined ? null : replayStartBarTime(this.rawBars, startTime)
+      let sub = finer ? await this.loadReplaySubBars(firstForming) : null
       if (!member.isCurrent())
         throw new Error('Replay preparation was cancelled or the chart changed')
       let timing = replayTiming(interval, timezone, sub?.length ? finer : undefined)
@@ -6297,6 +6321,31 @@ export class TradingTerminal {
     void this.beginReplayAt(this.replayPickIndex)
   }
 
+  /**
+   * Choose the start bar without the pointer, then commit it as a click does:
+   * the last bar complete by a typed time, or a random one. On an intraday
+   * chart a random start opens a day, so the whole session is ahead.
+   */
+  chooseReplayStart(choice: ReplayStartChoice): ReplayStartOutcome {
+    if (!this.replayPicking || !this.chart) return 'not-picking'
+    const bars = this.shownBars
+    const index =
+      choice.kind === 'time'
+        ? replayStartIndexAt(
+            bars,
+            replayTiming(this.interval, this.chart.timezone()).barEndTime,
+            choice.time
+          )
+        : randomReplayStartIndex(bars, {
+            sessionOpen: isIntradayInterval(this.interval) && !this.transformed(),
+            random: Math.random,
+          })
+    if (typeof index !== 'number') return index
+    this.moveReplayPick(index)
+    this.commitReplayPick()
+    return 'picked'
+  }
+
   cancelReplayPick(): void {
     if (this.replayLoading) {
       this.stopReplay()
@@ -6382,7 +6431,7 @@ export class TradingTerminal {
     // Intra-bar steps fold finer bars into the displayed one, which on a
     // transformed chart is not an element of the chart: those step a bar at a
     // time, as a workspace replay of one does.
-    const sub = transformed ? null : await this.loadReplaySubBars()
+    const sub = transformed ? null : await this.loadReplaySubBars(bars[from]?.time ?? null)
     // The await above yields, and the user may have left in the meantime.
     if (
       this.destroyed ||
@@ -6444,40 +6493,49 @@ export class TradingTerminal {
   }
 
   /**
-   * The base-interval session under the displayed one.
+   * The base-interval bars under the displayed ones, from the candle the
+   * replay forms first (`firstForming`), or for the latest lookback without one.
    *
-   * Closed bars are immutable, so this is cached for the interval it belongs to
-   * and re-fetched only when the interval changes. It deliberately reads through
-   * the plain REST feed rather than the bar cache: the cache is keyed on the
-   * chart's own interval, and a replay set is history, so there is nothing here
-   * for a forming-bar rule to protect.
+   * Closed bars are immutable, so a fetch is reused while it still covers the
+   * replay: same instrument and interval, reaching back far enough, and no
+   * finer bar closed since. It deliberately reads through the plain REST feed
+   * rather than the bar cache: the cache is keyed on the chart's own interval,
+   * and a replay set is history, so there is nothing here for a forming-bar
+   * rule to protect.
    *
    * A failure is not an error the user needs to see. Replay falls back to
    * whole-bar steps, which is what it did before this existed.
    */
-  private async loadReplaySubBars(): Promise<Bar[] | null> {
+  private async loadReplaySubBars(firstForming: number | null): Promise<Bar[] | null> {
     const interval = this.interval
     const finer = TradingTerminal.REPLAY_SUB[interval]
     const sym = this.sym
     const rest = this.rest
     if (!finer || !sym || !rest) return null
+    const now = this.gridNow()
+    const wanted = finerBarWindow({
+      startBarTime: firstForming ?? now - lookbackDays(interval) * 86400,
+      interval,
+      now,
+    })
+    const held = this.replaySub
     if (
-      this.replaySub?.interval === interval &&
-      this.replaySub.symbol === sym.symbol &&
-      this.replaySub.exchange === sym.exchange
+      held?.interval === interval &&
+      held.symbol === sym.symbol &&
+      held.exchange === sym.exchange &&
+      finerBarsCover(held, wanted, periodSeconds(finer))
     )
-      return this.replaySub.bars
+      return held.bars
     const request = new AbortController()
     this.replayHistoryAbort?.abort()
     this.replayHistoryAbort = request
     try {
-      const to = this.gridNow()
       const bars = await rest.getBars({
         symbol: sym.symbol,
         exchange: sym.exchange,
         interval: finer,
-        from: to - lookbackDays(interval) * 86400,
-        to,
+        from: wanted.from,
+        to: wanted.to,
         signal: request.signal,
       })
       if (
@@ -6488,7 +6546,14 @@ export class TradingTerminal {
         this.interval !== interval
       )
         return null
-      this.replaySub = { interval, symbol: sym.symbol, exchange: sym.exchange, bars }
+      this.replaySub = {
+        interval,
+        symbol: sym.symbol,
+        exchange: sym.exchange,
+        from: wanted.from,
+        to: wanted.to,
+        bars,
+      }
       return bars
     } catch {
       return null

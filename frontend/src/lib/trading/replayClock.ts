@@ -25,7 +25,7 @@ const IST = new Intl.DateTimeFormat('en-GB', {
  * A daily, weekly or monthly bar has a date and no meaningful time of day. An
  * interval the library does not know keeps the time rather than hiding it.
  */
-function dateOnly(interval: string): boolean {
+export function dateOnly(interval: string): boolean {
   const code = interval.trim()
   return code !== '' && tryResolveInterval(code) !== null && !isIntradayInterval(code)
 }

@@ -5,6 +5,7 @@ import {
   type ReplayScope,
   type ReplayState,
 } from 'openalgo-charts'
+import type { ReplayStartChoice, ReplayStartOutcome } from './replayStart'
 
 export interface PreparedReplayMember {
   member: ReplayGroupMember
@@ -23,7 +24,11 @@ export interface WorkspaceReplayTerminal {
     id: string
     sessionId: number
     signal: AbortSignal
+    /** UTC availability time the replay opens at, so finer bars are fetched from there. */
+    startTime: number
   }): Promise<PreparedReplayMember>
+  /** Pick the start bar at a typed time or at random, committing it as a click does. */
+  chooseReplayStart(choice: ReplayStartChoice): ReplayStartOutcome
   setReplayParticipation(sessionId: number, active: boolean, state?: ReplayState): void
   restoreReplayMember(sessionId: number): void
   setWorkspaceReplayLocked(locked: boolean): void
@@ -53,6 +58,8 @@ interface Session {
   group: ReplayGroup | null
   transitioning: boolean
   previewTime: number | null
+  /** The availability time the replay opened at, for Replay again. */
+  startTime: number | null
 }
 
 /** Host lifecycle around the engine's single clock and availability timeline. */
@@ -148,6 +155,7 @@ export class WorkspaceReplayCoordinator {
       group: null,
       transitioning: false,
       previewTime: null,
+      startTime: null,
     }
     this.session = session
     this.phase = 'picking'
@@ -186,6 +194,7 @@ export class WorkspaceReplayCoordinator {
   private async prepare(session: Session, time: number): Promise<void> {
     try {
       if (!Number.isFinite(time)) throw new Error('Choose a candle with a valid replay time')
+      session.startTime = time
       this.preview(session, true)
       if (this.session !== session) return
       this.notifyPick()
@@ -201,6 +210,7 @@ export class WorkspaceReplayCoordinator {
             id: member.id,
             sessionId: session.id,
             signal: session.abort.signal,
+            startTime: time,
           })
           if (this.session !== session) {
             // The terminal's session token prevents a late old result unpausing a new owner.
@@ -319,8 +329,31 @@ export class WorkspaceReplayCoordinator {
   seek(index: number): void {
     this.control((group) => group.seek(index))
   }
+  /** Back to the moment the replay opened at, to play it again. */
+  restart(): void {
+    this.control((group, session) => {
+      if (session.startTime !== null) group.seekTime(session.startTime)
+    })
+  }
 
-  private control(action: (group: ReplayGroup) => void): void {
+  /**
+   * Hand a start chosen without the pointer to the owner chart, which commits
+   * it as a click does. Only while a start is being chosen.
+   */
+  chooseStart(choice: ReplayStartChoice): ReplayStartOutcome {
+    const session = this.session
+    if (!session || this.phase !== 'picking' || this.closing) return 'not-picking'
+    const owner = session.members.find((member) => member.id === session.ownerId)
+    if (!owner) return 'not-picking'
+    try {
+      return owner.terminal.chooseReplayStart(choice)
+    } catch (error) {
+      this.finish(session, error)
+      return 'not-picking'
+    }
+  }
+
+  private control(action: (group: ReplayGroup, session: Session) => void): void {
     const session = this.session
     if (!session?.group || this.closing) return
     try {
@@ -330,7 +363,7 @@ export class WorkspaceReplayCoordinator {
       return
     }
     try {
-      action(session.group)
+      action(session.group, session)
     } catch (error) {
       if (session.group.state().destroyed) this.finish(session, error)
       else this.callbacks.onError(error)

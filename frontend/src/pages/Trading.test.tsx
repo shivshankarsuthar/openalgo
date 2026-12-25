@@ -103,6 +103,9 @@ vi.mock('@/hooks/useProfileMenuItems', async () => {
 })
 vi.mock('openalgo-charts', () => ({
   createLinkGroup: () => ({ setOptions() {}, destroy() {} }),
+  // The replay start form asks whether the owner's interval takes a date alone.
+  tryResolveInterval: () => null,
+  isIntradayInterval: () => true,
   VERSION: '2.7.5',
 }))
 vi.mock('@/hooks/useChartWorkspaceCatalog', () => ({

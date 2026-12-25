@@ -739,12 +739,27 @@ history loading immediately. Every visible chart must be available, and replay
 prepares their histories before playback starts. If a required history fails,
 the session returns to live charts and displays the error.
 
+Instead of clicking a bar, type a start in the transport's **or start at** box
+(a date and time on an intraday chart, a date alone on a daily or longer one)
+and press **Go**. The time is read in IST, like the replay clock, and the replay
+opens with the last bar complete by then. A date older than the loaded history
+first loads older history for that chart; if the broker has none that old, the
+transport says where the chart's history starts. **Random** picks a start for
+you: on an intraday chart it opens a trading day, so the whole session is ahead.
+
+On intervals that form candles step by step (3 minutes to weekly), the finer
+bars are read forward from the chosen start, for the same span the chart loads
+by default (for example 30 days of 1 minute bars on a 5 minute chart). Past that
+span candles appear whole.
+
 The single transport provides previous, play or pause, next, a scrub bar, speed
 and exit. Across different intervals, progress follows the combined observation
 times, so a chart advances only when it has an available observation. Switch the
 scope after loading to include all charts or return to the original chart.
 The transport follows the fullscreen chart without creating a second session.
-Replayed charts carry a watermark and hide their trading panel.
+Replayed charts carry a watermark and hide their trading panel. At the last
+loaded bar Play is disabled and the transport shows **End of loaded history**;
+**Replay again** returns to the chosen start.
 
 **Exit**, or the toolbar's **Replay** button during playback, asks whether to
 leave. **Stay** keeps the playhead; **Leave** restores live charts. Changing a

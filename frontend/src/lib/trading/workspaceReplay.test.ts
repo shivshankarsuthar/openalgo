@@ -1,5 +1,6 @@
 import type { Bar, ReplayGroupChartHost, ReplayState, SeriesApi } from 'openalgo-charts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { ReplayStartChoice, ReplayStartOutcome } from './replayStart'
 import { replayTiming } from './replayTiming'
 import {
   type PreparedReplayMember,
@@ -112,11 +113,18 @@ class Terminal implements WorkspaceReplayTerminal {
     this.pick = null
     this.cancelPick = null
   })
-  prepareReplayMember = vi.fn((args: { id: string; sessionId: number; signal: AbortSignal }) => {
-    this.token = args.sessionId
-    this.signal = args.signal
-    return this.pending ?? Promise.resolve(this.prepared())
+  chooseReplayStart = vi.fn((choice: ReplayStartChoice): ReplayStartOutcome => {
+    if (!this.pick) return 'not-picking'
+    this.pick(choice.kind === 'time' ? choice.time : T + 240)
+    return 'picked'
   })
+  prepareReplayMember = vi.fn(
+    (args: { id: string; sessionId: number; signal: AbortSignal; startTime: number }) => {
+      this.token = args.sessionId
+      this.signal = args.signal
+      return this.pending ?? Promise.resolve(this.prepared())
+    }
+  )
   setReplayParticipation = vi.fn((sessionId: number, active: boolean, _state?: ReplayState) => {
     if (sessionId === this.token) this.active = active
   })
@@ -557,5 +565,62 @@ describe('the start bar label while choosing', () => {
     off()
     owner.start('a')
     expect(moved).toHaveBeenCalledTimes(4)
+  })
+})
+
+describe('replay start and end of history', () => {
+  it('hands every pane the chosen start so finer bars are read from that moment', async () => {
+    const a = new Terminal('a'),
+      b = new Terminal('b', '5m', 300)
+    const { owner } = setup(a, b)
+    owner.start('a')
+    owner.setScope('all')
+    a.pick?.(T + 180)
+    await flush()
+    expect(a.prepareReplayMember.mock.calls[0]?.[0].startTime).toBe(T + 180)
+    expect(b.prepareReplayMember.mock.calls[0]?.[0].startTime).toBe(T + 180)
+  })
+
+  it('plays again from the chosen start after reaching the last loaded bar', async () => {
+    const a = new Terminal('a')
+    const { owner } = setup(a)
+    owner.start('a')
+    a.pick?.(T + 120)
+    await flush()
+    owner.seek(7)
+    // The clock reads the close of the bar on screen, so the last bar ends a minute past its open.
+    expect(owner.state().state).toMatchObject({ index: 7, total: 8, time: T + 480 })
+    owner.restart()
+    expect(owner.state().state?.time).toBe(T + 120)
+    expect(a.data).toHaveLength(2)
+  })
+
+  it('passes a typed or random start to the owner pane only while a start is chosen', async () => {
+    const a = new Terminal('a'),
+      b = new Terminal('b')
+    const { owner } = setup(a, b)
+    expect(owner.chooseStart({ kind: 'random' })).toBe('not-picking')
+    owner.start('b')
+    expect(owner.chooseStart({ kind: 'time', time: T + 300 })).toBe('picked')
+    expect(b.chooseReplayStart).toHaveBeenCalledWith({ kind: 'time', time: T + 300 })
+    expect(a.chooseReplayStart).not.toHaveBeenCalled()
+    await flush()
+    expect(owner.state()).toMatchObject({ phase: 'active', state: { time: T + 300 } })
+    expect(owner.chooseStart({ kind: 'random' })).toBe('not-picking')
+    expect(b.chooseReplayStart).toHaveBeenCalledOnce()
+  })
+
+  it('ends the session with the reason when the owner pane fails to choose a start', () => {
+    const a = new Terminal('a')
+    const { owner, errors } = setup(a)
+    const failure = new Error('No bars to replay')
+    a.chooseReplayStart.mockImplementation(() => {
+      throw failure
+    })
+    owner.start('a')
+    expect(owner.chooseStart({ kind: 'random' })).toBe('not-picking')
+    expect(owner.state().phase).toBe('idle')
+    expect(errors).toHaveBeenCalledWith(failure)
+    expect(a.locked).toBe(false)
   })
 })

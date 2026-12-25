@@ -193,6 +193,93 @@ describe('replay readouts', () => {
   })
 })
 
+describe('replay start and end of history', () => {
+  const atIndex = (index: number, playing = false): WorkspaceReplaySnapshot => {
+    const snapshot = active(member({ index, playing }))
+    return { ...snapshot, state: snapshot.state && { ...snapshot.state, index, playing } }
+  }
+
+  it('says when the loaded history has run out and plays it again from the start', () => {
+    const handlers = callbacks()
+    const onRestart = vi.fn()
+    const view = render(
+      <WorkspaceReplayBar snapshot={atIndex(2)} onRestart={onRestart} {...handlers} />
+    )
+    expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled()
+    expect(screen.queryByText('End of loaded history')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Replay again' })).toBeNull()
+    view.rerender(<WorkspaceReplayBar snapshot={atIndex(3)} onRestart={onRestart} {...handlers} />)
+    expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled()
+    expect(screen.getByText('End of loaded history')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Replay again' }))
+    expect(onRestart).toHaveBeenCalledOnce()
+    expect(handlers.onPlay).not.toHaveBeenCalled()
+  })
+
+  it('keeps Pause usable on the last bar while playback is still running', () => {
+    const handlers = callbacks()
+    render(<WorkspaceReplayBar snapshot={atIndex(3, true)} {...handlers} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Pause' }))
+    expect(handlers.onPause).toHaveBeenCalledOnce()
+  })
+
+  it('starts at a typed date and time read in IST', () => {
+    const onChooseStart = vi.fn()
+    render(
+      <WorkspaceReplayBar
+        snapshot={picking}
+        ownerLabel="Chart 1"
+        interval="5m"
+        onChooseStart={onChooseStart}
+        {...callbacks()}
+      />
+    )
+    const field = screen.getByLabelText('Replay start in IST')
+    expect(field).toHaveAttribute('type', 'datetime-local')
+    expect(screen.getByRole('button', { name: 'Go' })).toBeDisabled()
+    fireEvent.change(field, { target: { value: '2026-10-01T10:15' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Go' }))
+    expect(onChooseStart).toHaveBeenCalledExactlyOnceWith({ kind: 'time', time: T })
+    fireEvent.click(screen.getByRole('button', { name: 'Random' }))
+    expect(onChooseStart).toHaveBeenLastCalledWith({ kind: 'random' })
+  })
+
+  it('takes a date alone on a daily chart, as the whole of that day', () => {
+    const onChooseStart = vi.fn()
+    render(
+      <WorkspaceReplayBar
+        snapshot={picking}
+        ownerLabel="Chart 1"
+        interval="D"
+        onChooseStart={onChooseStart}
+        {...callbacks()}
+      />
+    )
+    const field = screen.getByLabelText('Replay start in IST')
+    expect(field).toHaveAttribute('type', 'date')
+    fireEvent.change(field, { target: { value: '2026-10-01' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Go' }))
+    // 23:59:59 IST on 1 Oct 2026.
+    expect(onChooseStart).toHaveBeenCalledWith({
+      kind: 'time',
+      time: Date.UTC(2026, 9, 1, 18, 29, 59) / 1000,
+    })
+  })
+
+  it('shows older history loading between replays, and no start form without a handler', () => {
+    const view = render(
+      <WorkspaceReplayBar
+        snapshot={{ ...picking, phase: 'idle', ownerId: null }}
+        notice="Loading older history on Chart 1 for the replay start"
+        {...callbacks()}
+      />
+    )
+    expect(screen.getByText('Loading older history on Chart 1 for the replay start')).toBeVisible()
+    view.rerender(<WorkspaceReplayBar snapshot={picking} ownerLabel="Chart 1" {...callbacks()} />)
+    expect(screen.queryByLabelText('Replay start in IST')).toBeNull()
+  })
+})
+
 describe('replay and Escape', () => {
   it('cancels choosing a start bar, and leaves the side panel to a later press', () => {
     const handlers = callbacks()
